@@ -8,6 +8,7 @@ How it works:
   4. Download everything as a CSV.
 """
 import csv
+import html
 import io
 
 import numpy as np
@@ -16,12 +17,89 @@ import streamlit as st
 from PIL import Image, ImageDraw
 from streamlit_image_coordinates import streamlit_image_coordinates
 
-# Colours handed out to datasets, in order.
-COLORS = ["#e6194b", "#3cb44b", "#4363d8", "#f58231",
-          "#911eb4", "#00a3a3", "#f032e6", "#9a6324"]
-CAL_COLOR = "#000000"
+# Colours handed out to datasets, in order: bright but easy to tell apart.
+COLORS = ["#ef4444", "#10b981", "#3b82f6", "#f59e0b",
+          "#a855f7", "#06b6d4", "#ec4899", "#84cc16"]
+CAL_COLOR = "#7c3aed"
 CAL_STEPS = ["the origin", "a point on the x-axis", "a point on the y-axis"]
 CAL_TAGS = ["O", "X", "Y"]
+
+# ---------------------------------------------------------------------------
+# Look and feel: custom CSS injected into the page
+# ---------------------------------------------------------------------------
+CSS = """
+<style>
+/* Soft lavender page and a pastel gradient sidebar */
+.stApp { background: linear-gradient(180deg, #fdfbff 0%, #f3eefe 100%); }
+section[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #ede4ff 0%, #fce7f3 55%, #e0f2fe 100%);
+}
+section[data-testid="stSidebar"] h2 {
+    color: #5b21b6; font-size: 1.1rem; margin-top: .6rem;
+    border-bottom: 2px solid rgba(124, 58, 237, .25); padding-bottom: .3rem;
+}
+
+/* Gradient header banner */
+.hero {
+    background: linear-gradient(120deg, #7c3aed 0%, #db2777 55%, #f59e0b 100%);
+    color: white; padding: 1.3rem 1.8rem; border-radius: 20px;
+    box-shadow: 0 10px 28px rgba(124, 58, 237, .28); margin-bottom: 1.2rem;
+}
+.hero h1 { color: white; margin: 0; padding: 0; font-size: 2.2rem; }
+.hero p { margin: .25rem 0 0; opacity: .92; font-size: 1.02rem; }
+.steps { display: flex; gap: .5rem; margin-top: .9rem; flex-wrap: wrap; }
+.step {
+    background: rgba(255, 255, 255, .18); padding: .25rem .8rem;
+    border-radius: 999px; font-size: .85rem;
+}
+.step.done { background: white; color: #7c3aed; font-weight: 700; }
+.step.now { background: rgba(255, 255, 255, .38); font-weight: 700;
+            outline: 2px solid white; }
+
+/* White rounded cards (containers with border=True) */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+    background: white; border-radius: 18px !important;
+    border: 1px solid #ece4ff !important;
+    box-shadow: 0 6px 20px rgba(31, 21, 53, .07);
+}
+
+/* Coloured tags for datasets */
+.chip {
+    display: inline-block; padding: .22rem .75rem; margin: .15rem .3rem .15rem 0;
+    border-radius: 999px; color: white; font-size: .85rem; font-weight: 600;
+}
+.chip.active { box-shadow: 0 0 0 3px rgba(124, 58, 237, .35); }
+
+/* Rounded buttons, gradient download button, rounded image */
+.stButton > button { border-radius: 12px; font-weight: 600; }
+.stDownloadButton > button {
+    background: linear-gradient(120deg, #7c3aed, #db2777) !important;
+    color: white !important; border: none !important;
+    border-radius: 12px; font-weight: 700;
+}
+iframe { border-radius: 14px; box-shadow: 0 6px 20px rgba(31, 21, 53, .12); }
+</style>
+"""
+
+
+def hero_html(stage):
+    """Header banner with a progress tracker. stage = index of the current step."""
+    names = ["🖼️ Upload", "📐 Calibrate", "🎯 Digitize", "📥 Export"]
+    pills = "".join(
+        f'<span class="step {"done" if i < stage else "now" if i == stage else ""}">'
+        f'{"✓ " if i < stage else ""}{name}</span>'
+        for i, name in enumerate(names))
+    return (f'<div class="hero"><h1>📈 Plot Digitizer</h1>'
+            f'<p>Turn a picture of a graph back into numbers.</p>'
+            f'<div class="steps">{pills}</div></div>')
+
+
+def chips_html(datasets, active):
+    """One coloured tag per dataset, showing its name and number of points."""
+    return "".join(
+        f'<span class="chip{" active" if i == active else ""}" '
+        f'style="background:{d["color"]}">{html.escape(d["name"])} · {len(d["points"])}</span>'
+        for i, d in enumerate(datasets))
 
 
 # ---------------------------------------------------------------------------
@@ -114,22 +192,28 @@ def render_view(img, box, display_width, cal_px, datasets):
     view = img.resize(size, Image.Resampling.BICUBIC,
                       box=(left, top, left + vw, top + vh))
     draw = ImageDraw.Draw(view)
-    r = 5
+    r = 6
 
     def to_view(px, py):
         return (px - left) * scale, (py - top) * scale
 
+    # Calibration points: purple crosshair with a white halo and a labelled badge
     for tag, (px, py) in zip(CAL_TAGS, cal_px):
         x, y = to_view(px, py)
-        draw.line([(x - 3 * r, y), (x + 3 * r, y)], fill=CAL_COLOR, width=2)
-        draw.line([(x, y - 3 * r), (x, y + 3 * r)], fill=CAL_COLOR, width=2)
-        draw.text((x + 4, y + 2), tag, fill=CAL_COLOR)
+        for colour, w in (("white", 6), (CAL_COLOR, 3)):
+            draw.line([(x - 3 * r, y), (x + 3 * r, y)], fill=colour, width=w)
+            draw.line([(x, y - 3 * r), (x, y + 3 * r)], fill=colour, width=w)
+        bx, by = x + 2 * r, y + 2 * r
+        draw.rounded_rectangle([bx, by, bx + 16, by + 16], radius=5,
+                               fill=CAL_COLOR, outline="white", width=2)
+        draw.text((bx + 5, by + 2), tag, fill="white")
 
+    # Data points: bright dots in the dataset's colour with a white ring
     for ds in datasets:
         for px, py in ds["points"]:
             x, y = to_view(px, py)
             draw.ellipse([x - r, y - r, x + r, y + r],
-                         fill=ds["color"], outline="white")
+                         fill=ds["color"], outline="white", width=2)
     return view, scale
 
 
@@ -165,20 +249,22 @@ def points_changed():
 
 
 def main():
-    st.set_page_config(page_title="Plot Digitizer", layout="wide")
+    st.set_page_config(page_title="Plot Digitizer", page_icon="📈", layout="wide")
+    st.markdown(CSS, unsafe_allow_html=True)
     s = st.session_state
     if "datasets" not in s:
         reset_state()
 
-    st.title("Plot Digitizer")
+    # Placeholder for the header; it's filled in once we know the progress.
+    hero = st.empty()
 
     # ---------------- Sidebar: upload, axes, datasets, view -----------------
     with st.sidebar:
-        st.header("1. Image")
+        st.header("🖼️ 1. Image")
         file = st.file_uploader("Upload a plot",
                                 type=["png", "jpg", "jpeg", "gif", "tif", "tiff"])
 
-        st.header("2. Axes")
+        st.header("📐 2. Axes")
         c1, c2 = st.columns(2)
         xlabel = c1.text_input("x-axis label", "x")
         ylabel = c2.text_input("y-axis label", "y")
@@ -191,13 +277,22 @@ def main():
         x1 = c1.number_input("x at x-axis point", value=10.0 if xlog else 1.0, format="%g")
         y1 = c2.number_input("y at y-axis point", value=10.0 if ylog else 1.0, format="%g")
 
-        if st.button("Redo calibration", use_container_width=True):
+        if st.button("🔄 Redo calibration", width="stretch"):
             s.cal_px = []
             points_changed()
             st.rerun()
 
     if file is None:
-        st.info("Upload an image of a plot in the sidebar to get started.")
+        hero.markdown(hero_html(0), unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown("#### 👋 Welcome! Upload a picture of a graph in the sidebar to begin.")
+            c1, c2, c3 = st.columns(3)
+            c1.markdown("**📐 Calibrate**  \nClick the origin, a point on the x-axis "
+                        "and a point on the y-axis, then type their values.")
+            c2.markdown("**🎯 Digitize**  \nClick along each line. Every dataset "
+                        "gets its own colour.")
+            c3.markdown("**📥 Export**  \nCheck or edit the values in the table, "
+                        "then download them as a CSV.")
         return
 
     # New image uploaded: start fresh.
@@ -225,7 +320,7 @@ def main():
 
     # ---------------- Sidebar: datasets and view ----------------
     with st.sidebar:
-        st.header("3. Datasets")
+        st.header("🎨 3. Datasets")
         names = [ds["name"] for ds in s.datasets]
         s.active = min(s.active, len(s.datasets) - 1)
         s.active = st.selectbox("Active dataset", range(len(names)),
@@ -234,16 +329,16 @@ def main():
         ds["name"] = st.text_input("Dataset name", ds["name"], key=f"name_{ds['id']}")
 
         b1, b2, b3 = st.columns(3)
-        if b1.button("New", use_container_width=True):
+        if b1.button("➕ New", width="stretch"):
             s.datasets.append(new_dataset())
             s.active = len(s.datasets) - 1
             points_changed()
             st.rerun()
-        if b2.button("Undo", use_container_width=True, disabled=not ds["points"]):
+        if b2.button("↩️ Undo", width="stretch", disabled=not ds["points"]):
             ds["points"].pop()
             points_changed()
             st.rerun()
-        if b3.button("Delete", use_container_width=True):
+        if b3.button("🗑️ Delete", width="stretch"):
             s.datasets.pop(s.active)
             if not s.datasets:
                 s.datasets.append(new_dataset())
@@ -251,7 +346,7 @@ def main():
             points_changed()
             st.rerun()
 
-        st.header("4. View")
+        st.header("🔍 4. View")
         display_width = st.slider("Display width (px)", 400, 1400, 800, 50)
         zoom = st.select_slider("Zoom", [1, 1.5, 2, 3, 4, 6, 8], value=1)
         cx, cy = 0.5, 0.5
@@ -259,17 +354,26 @@ def main():
             cx = st.slider("Pan left / right", 0.0, 1.0, 0.5, 0.01)
             cy = st.slider("Pan up / down", 0.0, 1.0, 0.5, 0.01)
 
+    # ---------------- Header progress tracker ----------------
+    if M is None:
+        stage = 1
+    elif not any(d["points"] for d in s.datasets):
+        stage = 2
+    else:
+        stage = 3
+    hero.markdown(hero_html(stage), unsafe_allow_html=True)
+
     # ---------------- Main area: image + table ----------------
     left_col, right_col = st.columns([3, 2])
 
-    with left_col:
+    with left_col, st.container(border=True):
         if len(s.cal_px) < 3:
             st.info(f"**Calibration {len(s.cal_px) + 1}/3:** "
-                    f"click {CAL_STEPS[len(s.cal_px)]}.")
+                    f"click {CAL_STEPS[len(s.cal_px)]}.", icon="📐")
         elif cal_error:
             st.error(cal_error)
         else:
-            st.success(f"Calibrated. Click points for **{ds['name']}**.")
+            st.success(f"Calibrated! Click points for **{ds['name']}**.", icon="🎯")
 
         box = view_box(img.width, img.height, zoom, cx, cy)
         view, scale = render_view(img, box, display_width, s.cal_px, s.datasets)
@@ -291,15 +395,16 @@ def main():
                 points_changed()
                 st.rerun()
 
-    with right_col:
-        st.subheader(f"Points: {ds['name']}")
+    with right_col, st.container(border=True):
+        st.markdown(chips_html(s.datasets, s.active), unsafe_allow_html=True)
+        st.subheader(f"📋 {ds['name']}")
         if M is None:
-            st.caption("Finish calibrating to see values.")
+            st.caption("Finish calibrating to see values here.")
         else:
             df = pd.DataFrame([convert(px, py) for px, py in ds["points"]],
                               columns=["x", "y"], dtype=float)
             edited = st.data_editor(
-                df, num_rows="dynamic", use_container_width=True,
+                df, num_rows="dynamic", width="stretch",
                 key=f"table_{ds['id']}_{s.table_version}",
                 column_config={"x": st.column_config.NumberColumn(xlabel, format="%.6g"),
                                "y": st.column_config.NumberColumn(ylabel, format="%.6g")})
@@ -316,14 +421,10 @@ def main():
                     st.rerun()
 
             st.download_button(
-                "Download CSV (all datasets)",
+                "📥 Download CSV (all datasets)",
                 build_csv(s.datasets, xlabel, ylabel, convert),
                 file_name="digitized_data.csv", mime="text/csv",
-                use_container_width=True, type="primary")
-
-        st.caption("Datasets: " + ", ".join(
-            f":{'blue' if i == s.active else 'gray'}[{d['name']} ({len(d['points'])})]"
-            for i, d in enumerate(s.datasets)))
+                width="stretch", type="primary")
 
 
 if __name__ == "__main__":
